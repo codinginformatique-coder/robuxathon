@@ -31,7 +31,7 @@ const snap = () => ({
   total: state.total,
   goals: state.goals,
   last: state.log.length ? state.log[state.log.length - 1] : null,
-  log: state.log.slice(-10).reverse(),
+  n: state.log.length,
 });
 
 let clients = [];
@@ -52,6 +52,11 @@ app.get('/events', (req, res) => {
   req.on('close', () => { clients = clients.filter(c => c !== res); });
 });
 
+app.get('/log', (req, res) => {
+  if (req.query.key !== KEY) return res.sendStatus(403);
+  res.json({ log: state.log.slice().reverse() });
+});
+
 app.post('/api/:action', (req, res) => {
   const { key, who, robux, seconds, goals } = req.body || {};
   if (key !== KEY) return res.sendStatus(403);
@@ -69,7 +74,7 @@ app.post('/api/:action', (req, res) => {
       shift(Math.round(sec * 1000));
       state.total += r;
       state.log.push({ t: Date.now(), who: String(who || '?').slice(0, 20), robux: r, sec });
-      state.log = state.log.slice(-200);
+      state.log = state.log.slice(-5000);
       break;
     }
     case 'undo': {
@@ -102,30 +107,61 @@ app.post('/api/:action', (req, res) => {
   res.sendStatus(200);
 });
 
-// ---------- Page TIMER pour OBS ----------
+// ---------- Page TIMER (+ goal en dessous) pour OBS ----------
 app.get('/timer', (req, res) => res.send(`<!doctype html><meta charset="utf-8">
 <body style="margin:0;background:transparent;overflow:hidden">
-<div id="t">00:00:00</div><div id="p"></div>
+<div id="w">
+  <div id="t">00:00:00</div>
+  <div id="gt"><span id="name">...</span><span id="num"></span></div>
+  <div id="bar"><div id="fill"></div></div>
+  <div id="p"></div>
+</div>
 <style>
+#w{width:700px;padding:6px;font-family:Arial,sans-serif;color:#fff;text-align:center}
 #t{font:bold 100px Arial,sans-serif;color:#fff;text-shadow:0 0 8px #000,0 0 8px #000}
-#p{font:bold 40px Arial,sans-serif;color:#4ade80;text-shadow:0 0 6px #000;height:50px;opacity:0;transition:opacity .4s}
+#gt{display:flex;justify-content:space-between;font-weight:bold;font-size:26px;margin:4px 4px 6px;text-shadow:0 0 6px #000,0 0 6px #000}
+#bar{height:30px;background:rgba(0,0,0,.6);border:3px solid #fff;border-radius:18px;overflow:hidden}
+#fill{height:100%;width:0;background:linear-gradient(90deg,#22c55e,#4ade80);transition:width .8s ease}
+#p{font:bold 36px Arial,sans-serif;color:#4ade80;text-shadow:0 0 6px #000,0 0 6px #000;height:48px;line-height:48px;margin-top:6px;white-space:nowrap;overflow:hidden;opacity:0;transition:opacity .4s}
 #p.on{opacity:1}
+#p.gold{color:#facc15;font-size:30px}
 </style>
 <script>
-let st={running:false,remaining:0,at:performance.now()},seen=0,first=true,hide;
+let st={running:false,remaining:0,total:0,goals:[],at:performance.now()},seen=0,first=true,hide,prevCount=null;
+const $=id=>document.getElementById(id);
 const pad=n=>String(n).padStart(2,'0');
 const fmt=ms=>{const s=Math.floor(ms/1000);return pad(Math.floor(s/3600))+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
-function pop(txt){const el=document.getElementById('p');el.textContent=txt;el.classList.add('on');clearTimeout(hide);hide=setTimeout(()=>el.classList.remove('on'),3000)}
+const nf=n=>Number(n).toLocaleString('fr-FR');
+function pop(txt,gold,ms){const el=$('p');el.textContent=txt;el.className='on'+(gold?' gold':'');clearTimeout(hide);hide=setTimeout(()=>{el.className=''},ms||3000)}
+function renderGoal(){
+  const g=st.goals,t=st.total,next=g.find(x=>x.amount>t);
+  if(next){
+    $('name').textContent='Goal : '+nf(next.amount)+' R$'+(next.label?' - '+next.label:'');
+    $('num').textContent=nf(t)+' / '+nf(next.amount);
+    $('fill').style.width=Math.min(100,Math.max(0,t/next.amount*100))+'%';
+  } else {
+    $('name').textContent=g.length?'Tous les goals atteints ! 🎉':'Aucun goal';
+    $('num').textContent=nf(t)+' R$';
+    $('fill').style.width='100%';
+  }
+}
 new EventSource('/events').onmessage=e=>{
   const d=JSON.parse(e.data);
   st=Object.assign(d,{at:performance.now()});
+  const reached=d.goals.filter(x=>d.total>=x.amount);
   const lt=d.last?d.last.t:0;
-  if(first){seen=lt;first=false}
+  if(prevCount!==null&&reached.length>prevCount){
+    const g=reached[reached.length-1];
+    pop('🎉 GOAL '+nf(g.amount)+' R$ ATTEINT ! 🎉'+(g.label?' '+g.label:''),true,7000);
+    seen=lt;
+  } else if(first){seen=lt}
   else if(lt>seen){seen=lt;pop('+'+d.last.sec+'s ('+d.last.who+')')}
+  first=false;prevCount=reached.length;
+  renderGoal();
 };
 setInterval(()=>{
   const r=st.running?Math.max(0,st.remaining-(performance.now()-st.at)):st.remaining;
-  document.getElementById('t').textContent=fmt(r);
+  $('t').textContent=fmt(r);
 },100);
 </script></body>`));
 
@@ -198,7 +234,10 @@ app.get('/admin', (req, res) => res.send(`<!doctype html><meta charset="utf-8">
 <input id="gl" style="width:100%;box-sizing:border-box">
 <button onclick="p('goals',{goals:gl.value})" style="margin-top:6px">Enregistrer les goals</button></p>
 <hr>
-<ul id="l"></ul>
+<style>td,th{padding:3px 6px;border-bottom:1px solid #ddd;font-size:16px}</style>
+<h3>Récap des dons (<span id="cnt">0</span>)</h3>
+<div id="sum" style="margin-bottom:8px"></div>
+<div style="max-height:420px;overflow:auto"><table id="l" style="width:100%;border-collapse:collapse"></table></div>
 <script>
 try{k.value=localStorage.k||'';w.value=localStorage.w||'moi'}catch(e){}
 const p=(x,b)=>{
@@ -212,12 +251,23 @@ const a=r=>{if(r)p('add',{robux:r})};
 const pad=n=>String(n).padStart(2,'0');
 const fmt=ms=>{const s=Math.floor(ms/1000);return pad(Math.floor(s/3600))+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
 const esc=x=>String(x).replace(/</g,'&lt;');
-let st={running:false,remaining:0,at:performance.now()};
+let st={running:false,remaining:0,at:performance.now()},nlog=-1;
+const hh=t=>new Date(t).toLocaleTimeString('fr-FR');
+function loadLog(){
+  fetch('/log?key='+encodeURIComponent(k.value)).then(r=>r.ok?r.json():null).then(d=>{
+    if(!d)return;
+    const by={};d.log.forEach(x=>{by[x.who]=(by[x.who]||0)+x.robux});
+    sum.innerHTML=Object.keys(by).map(n=>'<b>'+esc(n)+'</b> : '+by[n]+' R$').join(' &nbsp;|&nbsp; ');
+    l.innerHTML='<tr style="text-align:left"><th>Heure</th><th>Qui</th><th>Robux</th><th>Temps</th></tr>'+d.log.map(x=>'<tr><td>'+hh(x.t)+'</td><td>'+esc(x.who)+'</td><td>+'+x.robux+'</td><td>'+x.sec+'s</td></tr>').join('');
+    cnt.textContent=d.log.length;
+  });
+}
+k.onchange=loadLog;
 new EventSource('/events').onmessage=e=>{
   st=Object.assign(JSON.parse(e.data),{at:performance.now()});
   const next=st.goals.find(x=>x.amount>st.total);
   tot.textContent='Total : '+st.total+' R$ — '+(st.running?'en cours':'en pause')+(next?' — prochain goal : '+next.amount:' — tous les goals atteints');
-  l.innerHTML=st.log.map(x=>'<li>'+esc(x.who)+' : +'+x.robux+' R$ ('+x.sec+'s)</li>').join('');
+  if(st.n!==nlog){nlog=st.n;loadLog()}
   if(!gl.dataset.f){gl.value=st.goals.map(g=>g.amount+(g.label?'='+g.label:'')).join(', ');gl.dataset.f=1}
 };
 setInterval(()=>{tm.textContent=fmt(st.running?Math.max(0,st.remaining-(performance.now()-st.at)):st.remaining)},200);
