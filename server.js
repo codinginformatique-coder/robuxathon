@@ -2,7 +2,7 @@ const express = require('express');
 const fs = require('fs');
 
 const KEY = process.env.KEY || 'change-moi';        // mot de passe des boutons
-const SEC_PER_ROBUX = 0.6;                         // 10 robux = 6 s
+const SEC_PER_ROBUX = 3;                         // 10 robux = 6 s
 const FILE = process.env.STATE_FILE || 'state.json';
 const START_SECONDS = 3600;                        // durée de départ : 1h
 const DEFAULT_GOALS = [100, 1000, 5000, 10000, 20000].map(a => ({ amount: a, label: '' }));
