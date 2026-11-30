@@ -2,7 +2,9 @@ const express = require('express');
 const fs = require('fs');
 
 const KEY = process.env.KEY || 'change-moi';        // mot de passe des boutons
-const SEC_PER_ROBUX = 3;                         // 10 robux = 6 s
+const GAME_KEY = process.env.GAME_KEY || '';      // clé réservée au script Roblox (différente de KEY)
+const RECIPIENTS = ['sn3ax_00', 'M_Theo1'];        // seuls destinataires acceptés depuis le jeu
+const SEC_PER_ROBUX = 0.6;                         // 10 robux = 6 s
 const FILE = process.env.STATE_FILE || 'state.json';
 const START_SECONDS = 3600;                        // durée de départ : 1h
 const DEFAULT_GOALS = [100, 1000, 5000, 10000, 20000].map(a => ({ amount: a, label: '' }));
@@ -41,6 +43,30 @@ const broadcast = () => {
 };
 setInterval(broadcast, 5000); // resynchro régulière
 
+const shift = ms => {
+  if (state.running) state.endTime = Math.max(Date.now(), state.endTime + ms);
+  else state.remaining = Math.max(0, state.remaining + ms);
+};
+
+// Ajoute un don : temps + total + historique. Renvoie un code HTTP.
+function addDonation({ who, donor, robux, uid }) {
+  const r = Number(robux);
+  if (!Number.isFinite(r) || r === 0) return 400;
+  const id = uid ? String(uid).slice(0, 60) : undefined;
+  if (id && state.log.some(e => e.uid === id)) return 200; // déjà compté (anti-doublon)
+  const sec = Math.round(r * SEC_PER_ROBUX * 10) / 10;
+  shift(Math.round(sec * 1000));
+  state.total += r;
+  state.log.push({
+    t: Date.now(),
+    who: String(who || '?').slice(0, 20),
+    donor: donor ? String(donor).slice(0, 20) : undefined,
+    robux: r, sec, uid: id,
+  });
+  state.log = state.log.slice(-5000);
+  return 200;
+}
+
 const app = express();
 app.use(express.json());
 
@@ -57,24 +83,25 @@ app.get('/log', (req, res) => {
   res.json({ log: state.log.slice().reverse() });
 });
 
-app.post('/api/:action', (req, res) => {
-  const { key, who, robux, seconds, goals } = req.body || {};
-  if (key !== KEY) return res.sendStatus(403);
+app.post('/api/donation', (req, res) => {
+  const { key, to, from, robux, uid } = req.body || {};
+  if (!GAME_KEY || key !== GAME_KEY) return res.sendStatus(403);
+  const dest = RECIPIENTS.find(n => n.toLowerCase() === String(to || '').toLowerCase());
+  const r = Number(robux);
+  if (!dest || !(r > 0) || !uid) return res.sendStatus(400);
+  const code = addDonation({ who: dest, donor: from, robux: r, uid });
+  if (code === 200) { save(); broadcast(); }
+  res.sendStatus(code);
+});
 
-  const shift = ms => {
-    if (state.running) state.endTime = Math.max(Date.now(), state.endTime + ms);
-    else state.remaining = Math.max(0, state.remaining + ms);
-  };
+app.post('/api/:action', (req, res) => {
+  const { key, who, robux, seconds, goals, uid } = req.body || {};
+  if (key !== KEY) return res.sendStatus(403);
 
   switch (req.params.action) {
     case 'add': {
-      const r = Number(robux);
-      if (!Number.isFinite(r) || r === 0) return res.sendStatus(400);
-      const sec = Math.round(r * SEC_PER_ROBUX * 10) / 10;
-      shift(Math.round(sec * 1000));
-      state.total += r;
-      state.log.push({ t: Date.now(), who: String(who || '?').slice(0, 20), robux: r, sec });
-      state.log = state.log.slice(-5000);
+      const code = addDonation({ who, robux, uid });
+      if (code !== 200) return res.sendStatus(code);
       break;
     }
     case 'undo': {
@@ -155,7 +182,7 @@ new EventSource('/events').onmessage=e=>{
     pop('🎉 GOAL '+nf(g.amount)+' R$ ATTEINT ! 🎉'+(g.label?' '+g.label:''),true,7000);
     seen=lt;
   } else if(first){seen=lt}
-  else if(lt>seen){seen=lt;pop('+'+d.last.sec+'s ('+d.last.who+')')}
+  else if(lt>seen){seen=lt;pop('+'+d.last.sec+'s  '+(d.last.donor?d.last.donor+' ➜ ':'')+d.last.who)}
   first=false;prevCount=reached.length;
   renderGoal();
 };
@@ -258,7 +285,7 @@ function loadLog(){
     if(!d)return;
     const by={};d.log.forEach(x=>{by[x.who]=(by[x.who]||0)+x.robux});
     sum.innerHTML=Object.keys(by).map(n=>'<b>'+esc(n)+'</b> : '+by[n]+' R$').join(' &nbsp;|&nbsp; ');
-    l.innerHTML='<tr style="text-align:left"><th>Heure</th><th>Qui</th><th>Robux</th><th>Temps</th></tr>'+d.log.map(x=>'<tr><td>'+hh(x.t)+'</td><td>'+esc(x.who)+'</td><td>+'+x.robux+'</td><td>'+x.sec+'s</td></tr>').join('');
+    l.innerHTML='<tr style="text-align:left"><th>Heure</th><th>Pour</th><th>De</th><th>Robux</th><th>Temps</th></tr>'+d.log.map(x=>'<tr><td>'+hh(x.t)+'</td><td>'+esc(x.who)+'</td><td>'+esc(x.donor||'')+'</td><td>+'+x.robux+'</td><td>'+x.sec+'s</td></tr>').join('');
     cnt.textContent=d.log.length;
   });
 }
